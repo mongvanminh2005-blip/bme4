@@ -96,7 +96,7 @@ const PlasmaColor = (() => {
   let model = null;
   async function loadModel() {
     if (model) return model;
-    const r = await fetch('model/color-model.json?v=1');
+    const r = await fetch('model/color-model.json?v=2');
     if (!r.ok) throw new Error('Không tải được mô hình màu');
     return (model = await r.json());
   }

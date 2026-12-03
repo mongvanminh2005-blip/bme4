@@ -3,8 +3,8 @@
 // Khoanh vùng: nắp, headspace, plasma, hồng cầu
 // =====================================================================
 (() => {
-  const MODEL_URL = 'model/tube-seg.onnx?v=2';
-  const META_URL = 'model/meta.json?v=1';
+  const MODEL_URL = 'model/tube-seg.onnx?v=3';
+  const META_URL = 'model/meta.json?v=2';
   const CONF = 0.25, IOU = 0.7, MASK_THR = 0.5, MAX_DET = 30;
 
   let session = null, meta = null, loading = null;
