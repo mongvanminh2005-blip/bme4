@@ -1,5 +1,5 @@
 {
- "name": "Hồi quy logistic trên màu plasma (tính lại với YOLO v4 @640, 464 ảnh lab + điện thoại)",
+ "name": "Hồi quy logistic trên màu plasma",
  "trained_on": 464,
  "counts": {
   "0": 81,
