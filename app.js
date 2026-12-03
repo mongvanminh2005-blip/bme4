@@ -2150,8 +2150,7 @@ async function refreshColor() {
   setColMode(colMode);
   const run = ++colRun, sel = $('#colBatch');
   try {
-    const model = await PlasmaColor.loadModel();
-    $('#colModelInfo').textContent = `Mô hình: hồi quy logistic trên màu plasma, học từ ${model.trained_on} ảnh CR2 của bạn · phân biệt Nhận (0–2) / Loại (3–4): AUC ${model.cv.auc} · độ ước tính đúng ${Math.round(model.cv.grade_acc * 100)}%, lệch ≤ 1 độ ${Math.round(model.cv.grade_within1 * 100)}%`;
+    await PlasmaColor.loadModel();
     const batches = await fetchAll(() => sb.from('batch_stats').select('id, name, owner, total').order('id', { ascending: false }));
     const cur = sel.value;
     sel.innerHTML = `<option value="">Tất cả lô (${batches.length})</option>` + batches.map(b => `<option value="${b.id}">${esc(b.name)} · ${esc(b.owner || '')} · ${b.total} ảnh</option>`).join('');
