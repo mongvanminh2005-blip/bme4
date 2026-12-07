@@ -46,9 +46,9 @@ const state = { pick: null, merge: null, profiles: [], view: 'grade', mode: 'log
 
 // ---------- helpers ----------
 let toastTimer;
-function toast(msg) {
+function toast(msg, ms = 2600) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const timeStr = iso => new Date(iso).toLocaleTimeString('vi-VN');
@@ -1127,6 +1127,52 @@ async function prepare(file) {
   } finally { if (src.close) src.close(); }
 }
 
+// ----- phát hiện ảnh trùng khi tải lên -----
+// So với ảnh đang có trên web (không tính thùng rác):
+//  - trùng nội dung: cùng mã SHA-256 của file gốc, kể cả khi đã đổi tên
+//  - trùng tên: cùng tên tệp sau khi bỏ phần đuôi (295A6578.CR2 = 295A6578.png – cùng ảnh đã đổi định dạng)
+// Ảnh tải lên trước khi có tính năng này chưa có mã nội dung, nên chỉ so được theo tên.
+const skipDupBox = $('#skipDup');
+skipDupBox.checked = localStorage.getItem('pg-skipdup') !== '0';
+skipDupBox.onchange = () => localStorage.setItem('pg-skipdup', skipDupBox.checked ? '1' : '0');
+const baseName = n => String(n).split('/').pop().replace(/\.[^.]*$/, '').toLowerCase();
+async function sha256(file) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+  return Array.from(h, b => b.toString(16).padStart(2, '0')).join('');
+}
+async function findDuplicates(list, onProgress) {
+  for (let i = 0; i < list.length; i++) {
+    try { list[i].hash = await sha256(list[i].file); } catch { list[i].hash = null; }
+    onProgress(i + 1);
+  }
+  const have = await fetchAll(() => sb.from('images').select('filename, file_hash, batches!inner(name)')
+    .is('deleted_at', null).is('batches.deleted_at', null).order('id'));
+  const byHash = new Map(), byName = new Map();
+  for (const r of have) {
+    if (r.file_hash) byHash.set(r.file_hash, r.batches?.name || '');
+    byName.set(baseName(r.filename), r.batches?.name || '');
+  }
+  const seenHash = new Set(), seenName = new Set(), dups = [];
+  for (const x of list) {
+    const b = baseName(x.file.name);
+    let why = null, where = null;
+    if (x.hash && byHash.has(x.hash)) { why = 'nội dung'; where = byHash.get(x.hash); }
+    else if (byName.has(b)) { why = 'tên'; where = byName.get(b); }
+    else if (x.hash && seenHash.has(x.hash)) { why = 'nội dung'; where = null; }
+    else if (seenName.has(b)) { why = 'tên'; where = null; }
+    if (x.hash) seenHash.add(x.hash);
+    seenName.add(b);
+    if (why) dups.push({ x, why, where });   // where = null: trùng với ảnh khác trong cùng lượt tải
+  }
+  return dups;
+}
+function dupSummary(dups) {
+  const nc = dups.filter(d => d.why === 'nội dung').length, nn = dups.length - nc;
+  const parts = [nc ? `${nc} trùng nội dung` : '', nn ? `${nn} trùng tên` : ''].filter(Boolean).join(', ');
+  const eg = dups.slice(0, 3).map(d => d.x.file.name + (d.where != null ? ` (lô "${d.where}")` : ' (trùng trong lượt tải)')).join('; ');
+  return `${parts} – ví dụ: ${eg}${dups.length > 3 ? '…' : ''}`;
+}
+
 async function handleFiles(list) {
   list = list.filter(x => isImage(x.file));
   if (!list.length) return toast('Không tìm thấy file ảnh hợp lệ');
@@ -1141,8 +1187,23 @@ async function handleFiles(list) {
     $('#uploadBar').style.width = pct + '%'; $('#uploadPct').textContent = pct + '%';
     $('#uploadLabel').textContent = label;
   };
-  let batchId = uploadTarget, done = 0, failed = 0, saved = 0;
+  let batchId = uploadTarget, done = 0, failed = 0, saved = 0, hideAfter = 2000, dups = [], skipped = [];
   try {
+    // 1. kiểm tra ảnh trùng trước khi tạo lô
+    setP(0, `Đang kiểm tra ảnh trùng 0/${list.length}…`);
+    dups = await findDuplicates(list, n => setP(n, `Đang kiểm tra ảnh trùng ${n}/${list.length}…`));
+    if (dups.length) console.table(dups.map(d => ({ tep: d.x.path, trung: d.why, lo: d.where ?? '(cùng lượt tải)' })));
+    if (dups.length && skipDupBox.checked) {
+      const drop = new Set(dups.map(d => d.x));
+      skipped = dups; list = list.filter(x => !drop.has(x));
+      if (!list.length) {
+        setP(0, `Không có ảnh mới – cả ${skipped.length} ảnh đã có trên web`);
+        toast(`Không tải thêm ảnh nào: cả ${skipped.length} ảnh đều đã có trên web (${dupSummary(skipped)})`, 9000);
+        hideAfter = 6000;
+        return;
+      }
+    }
+    // 2. tải lên
     if (!batchId) batchId = check(await sb.from('batches').insert({ name }).select('id').single()).id;
     if (segOn() && $('#cropTube').checked) {
       setP(0, 'Đang tải mô hình AI…');
@@ -1165,6 +1226,7 @@ async function handleFiles(list) {
           const path = `${uid}/${batchId}/${crypto.randomUUID()}.${ext}`;
           check(await sb.storage.from(BUCKET).upload(path, blob, { contentType: blob.type || 'image/jpeg', upsert: false }));
           rows.push({ batch_id: batchId, filename: x.file.name, rel_path: x.path, storage_path: path,
+            file_hash: x.hash || null, orig_size: x.file.size,
             ...(regions ? { regions, regions_source: 'ai', regions_at: new Date().toISOString() } : {}) });
           saved += blob.size;
           await flush(false);
@@ -1176,12 +1238,16 @@ async function handleFiles(list) {
     const hasRaw = list.some(x => RAW_EXT.test(x.file.name));
     await Promise.all(Array.from({ length: hasRaw ? 2 : PARALLEL }, worker));
     await flush(true);
-    setP(list.length, failed ? `Xong – ${failed} ảnh lỗi` : 'Hoàn tất');
-    toast((failed ? `Đã tải ${list.length - failed} ảnh, ${failed} ảnh lỗi` : `Đã tải lên ${list.length} ảnh`) + ` · dung lượng ${fmtBytes(saved)}`);
+    setP(list.length, (failed ? `Xong – ${failed} ảnh lỗi` : 'Hoàn tất') + (skipped.length ? ` · bỏ qua ${skipped.length} ảnh trùng` : ''));
+    let msg = (failed ? `Đã tải ${list.length - failed} ảnh, ${failed} ảnh lỗi` : `Đã tải lên ${list.length} ảnh`) + ` · dung lượng ${fmtBytes(saved)}`;
+    if (skipped.length) msg += ` · bỏ qua ${skipped.length} ảnh đã có (${dupSummary(skipped)})`;
+    else if (dups.length) msg += ` · ${dups.length} ảnh trùng vẫn được tải vì đã tắt "Bỏ qua ảnh trùng"`;
+    if (dups.length) hideAfter = 6000;
+    toast(msg, dups.length ? 9000 : 2600);
     await loadBatches();
     await openBatch(batchId);
   } catch (e) { toast(e.message); $('#uploadLabel').textContent = '⚠ ' + e.message; }
-  setTimeout(() => prog.classList.add('hidden'), 2000);
+  finally { setTimeout(() => prog.classList.add('hidden'), hideAfter); }
 }
 
 
