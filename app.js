@@ -558,10 +558,10 @@ $('#note').addEventListener('input', () => {
 
 // ---------- XOÁ ẢNH ----------
 const canDelete = img => !!img && state.isAdmin;
-// giao diện chỉ quản trị viên mới thấy: xoá, gộp lô, thùng rác
+// giao diện chỉ quản trị viên mới thấy: xoá, gộp lô, thùng rác (nút tải ảnh đã gán nhãn của lô: ai cũng dùng được)
 function applyAdminUi() {
   const a = !!state.isAdmin;
-  ['#pickMode', '#mergeBtn', '#trashBtn', '#exportLabeled'].forEach(sel => $(sel)?.classList.toggle('hidden', !a));
+  ['#pickMode', '#mergeBtn', '#trashBtn'].forEach(sel => $(sel)?.classList.toggle('hidden', !a));
 }
 async function deleteImages(ids) {
   const imgs = ids.map(id => state.images.find(i => i.id === id)).filter(canDelete);
