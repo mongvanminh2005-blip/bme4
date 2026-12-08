@@ -624,3 +624,17 @@ table.matrix td.self, table.matrix td.na { background: #f3f5f7; color: var(--mut
 .prow > b { font-weight: 600; text-align: right; }
 .prow .tl { color: #c2410c; } .prow .tn { color: #1c5cab; }
 .qtools { display: flex; gap: 14px; margin-top: 4px; }
+
+/* hộp báo ảnh hoà phiếu trước khi tải ảnh đã gán nhãn */
+.tie-dialog { border: none; border-radius: var(--radius); padding: 20px 22px; width: min(560px, calc(100% - 32px)); box-shadow: 0 20px 60px rgba(15, 23, 42, .28); color: var(--ink); }
+.tie-dialog::backdrop { background: rgba(15, 23, 42, .45); }
+.tie-dialog h3 { margin: 0 0 6px; font-size: 17px; }
+.tie-note { margin: 4px 0; color: var(--muted); font-size: 13.5px; line-height: 1.45; }
+.tie-note:empty { display: none; }
+.tie-list { list-style: none; margin: 10px 0; padding: 0; max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.tie-list li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.tie-list li:last-child { border-bottom: none; }
+.tie-list .tn { font-weight: 600; }
+.tie-list .tv { color: #b45309; }
+.tie-list .muted { color: var(--muted); }
+.tie-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
