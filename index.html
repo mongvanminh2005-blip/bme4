@@ -141,6 +141,7 @@
               <label class="switch shared-sw" id="sharedBox" title="Lô chung: mọi tài khoản xem và phân loại được; lô riêng: chỉ bạn"><input type="checkbox" id="batchShared" /><span></span> Lô chung</label>
               <button class="btn outline sm" id="addToBatch">+ Thêm ảnh vào lô</button>
               <button class="btn outline sm" id="exportBatch">Xuất CSV</button>
+              <button class="btn outline sm hidden" id="exportLabeled" title="Tải ảnh của lô này về máy, xếp vào thư mục 0–4 theo độ đã thống nhất, kèm file vùng khoanh và bảng nhãn (ZIP)">⬇ Tải ảnh đã gán nhãn</button>
               <button class="btn danger-ghost sm" id="deleteBatch" title="Chuyển lô vào thùng rác (khôi phục được trong 30 ngày)">Xoá lô</button>
             </div>
           </div>
@@ -354,6 +355,7 @@
               <div class="mb-actions">
                 <button class="btn primary sm" id="backupData">Sao lưu dữ liệu (nhanh)</button>
                 <button class="btn outline sm" id="backupFull">Sao lưu dữ liệu + toàn bộ ảnh (ZIP)</button>
+                <button class="btn outline sm" id="exportLabeledAll" title="Ảnh của mọi lô, xếp vào thư mục 0–4 theo độ đã thống nhất, kèm file vùng khoanh và bảng nhãn">⬇ Tải toàn bộ ảnh đã gán nhãn (ZIP)</button>
               </div>
               <p class="muted small">Bản sao lưu gồm: tài khoản (không có mật khẩu), lô, ảnh, vùng khoanh, điểm và ghi chú của từng người, kèm file CSV mở bằng Excel.</p>
             </div>
@@ -393,6 +395,6 @@
   <script src="config.js?v=39"></script>
   <script src="seg.js?v=41"></script>
   <script src="color.js?v=40"></script>
-  <script src="app.js?v=41"></script>
+  <script src="app.js?v=42"></script>
 </body>
 </html>

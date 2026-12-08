@@ -561,7 +561,7 @@ const canDelete = img => !!img && state.isAdmin;
 // giao diện chỉ quản trị viên mới thấy: xoá, gộp lô, thùng rác
 function applyAdminUi() {
   const a = !!state.isAdmin;
-  ['#pickMode', '#mergeBtn', '#trashBtn'].forEach(sel => $(sel)?.classList.toggle('hidden', !a));
+  ['#pickMode', '#mergeBtn', '#trashBtn', '#exportLabeled'].forEach(sel => $(sel)?.classList.toggle('hidden', !a));
 }
 async function deleteImages(ids) {
   const imgs = ids.map(id => state.images.find(i => i.id === id)).filter(canDelete);
@@ -2094,6 +2094,99 @@ async function exportTrainSet(manualOnly) {
 }
 $('#trainManual').onclick = () => exportTrainSet(true);
 $('#trainAll').onclick = () => exportTrainSet(false);
+
+// ---------- tải ảnh đã gán nhãn: xếp vào thư mục 0–4 theo độ đã thống nhất ----------
+// Độ thống nhất = majorityGrade(): có bác sĩ phân loại thì lấy độ các bác sĩ chọn nhiều nhất,
+// chưa có bác sĩ thì lấy độ được nhiều người phân loại chọn nhất. Không tính "Cân nhắc" (độ 5); hoà phiếu = chưa thống nhất.
+// Mỗi ảnh kèm file .json vùng khoanh dạng X-AnyLabeling (toạ độ theo đúng ảnh tải về).
+async function exportLabeled(batchId) {
+  const prog = $('#uploadProgress'); prog.classList.remove('hidden');
+  const setP = (pct, label) => { $('#uploadBar').style.width = pct + '%'; $('#uploadPct').textContent = Math.round(pct) + '%'; $('#uploadLabel').textContent = label; };
+  try {
+    setP(2, 'Đang đọc kết quả phân loại…');
+    const { images, ratings } = await loadRatingData(batchId);
+    if (!images.length) throw new Error(batchId ? 'Lô này chưa có ảnh' : 'Chưa có ảnh nào');
+    const byImg = new Map();
+    ratings.forEach(r => { if (!byImg.has(r.image_id)) byImg.set(r.image_id, []); byImg.get(r.image_id).push(r); });
+    const bname = new Map((await fetchAll(() => sb.from('batches').select('id, name').order('id'))).map(b => [b.id, b.name]));
+    const names = REGION_CLASSES.map(c => c.name);
+    await signUrls(images);
+    const enc = new TextEncoder(), files = [], used = new Set();
+    const csvCell = v => { const t = String(v ?? ''); return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+    const rows = [['Tệp', 'Độ thống nhất', 'Căn cứ', 'Số người phân loại', 'Phiếu độ 0', 'Phiếu độ 1', 'Phiếu độ 2', 'Phiếu độ 3', 'Phiếu độ 4', 'Phiếu cân nhắc', 'Vùng khoanh', 'Lô', 'Đường dẫn gốc']];
+    const perGrade = [0, 0, 0, 0, 0];
+    let done = 0, failed = 0, next = 0, noLabel = 0;
+    const worker = async () => {
+      while (next < images.length) {
+        const im = images[next++];
+        try {
+          const rs = byImg.get(im.id) || [];
+          const g = majorityGrade(rs);
+          const fromDoctor = doctorRef(rs.map(r => [r.user_id, r.grade])) !== null;
+          const basis = g !== null ? (fromDoctor ? 'Bác sĩ' : 'Đa số người phân loại')
+            : !rs.length ? 'Chưa ai phân loại' : rs.every(r => r.grade === 5) ? 'Chỉ chọn "Cân nhắc"' : 'Hoà phiếu';
+          const folder = g === null ? 'chua-thong-nhat' : String(g);
+          const res = await fetch(urlOf(im)); if (!res.ok) throw new Error(res.status);
+          const blob = await res.blob(), buf = new Uint8Array(await blob.arrayBuffer());
+          const ext = (im.storage_path.split('.').pop() || 'jpg').toLowerCase();
+          const stem = safeName(im.filename.replace(/\.[^.]+$/, ''));
+          let p = `${folder}/${stem}`;
+          while (used.has(p.toLowerCase())) p = `${folder}/${stem}_${im.id}`;
+          used.add(p.toLowerCase());
+          const fname = `${p.split('/').pop()}.${ext}`;
+          files.push({ name: `${p}.${ext}`, data: buf });
+          const regs = (Array.isArray(im.regions) ? im.regions : []).filter(r => names.includes(r.name) && r.pts?.length >= 3);
+          let regNote = '';
+          if (regs.length) {
+            try {
+              const bmp = await createImageBitmap(blob); const W = bmp.width, H = bmp.height; bmp.close?.();
+              const shapes = regs.map(r => ({ label: r.name, points: r.pts.map(([x, y]) => [+(x * W).toFixed(2), +(y * H).toFixed(2)]),
+                group_id: null, description: '', difficult: false, shape_type: 'polygon', flags: {}, attributes: {}, kie_linking: [],
+                ...(Number.isFinite(r.conf) ? { score: r.conf } : {}) }));
+              files.push({ name: `${p}.json`, data: enc.encode(JSON.stringify({ version: '2.4.4', flags: {}, shapes, imagePath: fname,
+                imageData: null, imageHeight: H, imageWidth: W, description: '' }, null, 1)) });
+              regNote = im.regions_source === 'manual' ? 'Chỉnh tay' : 'AI';
+            } catch { regNote = 'Không đọc được kích thước ảnh'; }
+          }
+          const votes = [0, 0, 0, 0, 0, 0]; rs.forEach(r => { if (r.grade >= 0 && r.grade <= 5) votes[r.grade]++; });
+          rows.push([`${p}.${ext}`, g ?? '', basis, rs.length, ...votes, regNote, bname.get(im.batch_id) || '', im.rel_path]);
+          if (g === null) noLabel++; else perGrade[g]++;
+        } catch (e) { failed++; console.error(im.rel_path, e); }
+        done++; setP(5 + done / images.length * 85, `Đang tải ảnh ${done}/${images.length}`);
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, worker));
+    setP(92, 'Đang tạo bảng kết quả…');
+    rows.splice(1, rows.length - 1, ...rows.slice(1).sort((a, b) => String(a[0]).localeCompare(String(b[0]), 'vi', { numeric: true })));
+    files.push({ name: 'nhan.csv', data: enc.encode('﻿' + rows.map(r => r.map(csvCell).join(',')).join('\r\n')) });
+    const detail = await buildCsv(batchId);
+    files.push({ name: 'ket-qua-chi-tiet.csv', data: enc.encode(detail.text) });
+    const title = batchId ? `lô "${bname.get(batchId) || batchId}"` : 'tất cả các lô';
+    files.push({ name: 'DOC-TOI.txt', data: enc.encode([
+      `Ảnh đã gán nhãn – Plasma Grader – ${title} – xuất lúc ${new Date().toLocaleString('vi-VN')}`, '',
+      '0/ 1/ 2/ 3/ 4/       ảnh xếp theo độ đục đã thống nhất',
+      'chua-thong-nhat/     ảnh chưa có độ thống nhất (chưa ai phân loại, hoà phiếu, hoặc chỉ chọn "Cân nhắc")',
+      '*.json               vùng khoanh (nắp, Headspace, plasma, hồng cầu) – mở được bằng X-AnyLabeling', '',
+      'Cách lấy độ thống nhất:',
+      '  - Ảnh có bác sĩ phân loại: lấy độ được các bác sĩ chọn nhiều nhất.',
+      '  - Chưa có bác sĩ: lấy độ được nhiều người phân loại chọn nhất.',
+      '  - Không tính lựa chọn "Cân nhắc" (độ 5). Hoà phiếu thì chưa thống nhất.', '',
+      'nhan.csv             mỗi ảnh một dòng: độ thống nhất, căn cứ, số phiếu từng độ',
+      'ket-qua-chi-tiet.csv độ của từng người phân loại (mở bằng Excel)', '',
+      'Ảnh là bản đã lưu trên web (thường đã cắt sát ống và nén JPEG), không phải file gốc.', '',
+    ].join('\r\n')) });
+    setP(97, 'Đang đóng gói…');
+    const zip = makeZip(files);
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadBlob(zip, `anh-da-gan-nhan-${batchId ? safeName(bname.get(batchId) || 'lo') : 'tat-ca'}-${stamp}.zip`);
+    const summary = perGrade.map((n, k) => `độ ${k}: ${n}`).join(' · ') + ` · chưa thống nhất: ${noLabel}`;
+    setP(100, `Đã xuất ${images.length - failed} ảnh · ${fmtBytes(zip.size)}`);
+    toast(`Đã xuất ${images.length - failed} ảnh (${summary})${failed ? ` · ${failed} ảnh không tải được` : ''}`, 9000);
+  } catch (e) { toast(e.message); $('#uploadLabel').textContent = '⚠ ' + e.message; }
+  setTimeout(() => prog.classList.add('hidden'), 5000);
+}
+$('#exportLabeled').onclick = () => state.batchId && exportLabeled(state.batchId);
+$('#exportLabeledAll').onclick = () => exportLabeled(null);
 async function runBackup(withImages) {
   const prog = $('#uploadProgress'); prog.classList.remove('hidden');
   const setP = (pct, label) => { $('#uploadBar').style.width = pct + '%'; $('#uploadPct').textContent = Math.round(pct) + '%'; $('#uploadLabel').textContent = label; };
