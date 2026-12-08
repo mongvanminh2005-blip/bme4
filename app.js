@@ -2109,6 +2109,25 @@ async function exportLabeled(batchId) {
     const byImg = new Map();
     ratings.forEach(r => { if (!byImg.has(r.image_id)) byImg.set(r.image_id, []); byImg.get(r.image_id).push(r); });
     const bname = new Map((await fetchAll(() => sb.from('batches').select('id, name').order('id'))).map(b => [b.id, b.name]));
+    // báo trước các ảnh hoà phiếu (chưa có độ thống nhất)
+    const ties = [], other = { none: 0, only5: 0 };
+    for (const im of images) {
+      const rs = byImg.get(im.id) || [];
+      if (majorityGrade(rs) !== null) continue;
+      if (!rs.length) { other.none++; continue; }
+      const g = rs.map(r => r.grade).filter(x => x !== 5);
+      if (!g.length) { other.only5++; continue; }
+      const counts = [0, 0, 0, 0, 0]; g.forEach(x => counts[x]++);
+      const n = Math.max(...counts), top = counts.map((c, i) => c === n ? i : -1).filter(i => i >= 0);
+      ties.push({ im, text: `Hoà giữa độ ${top.join(' và ')} (mỗi độ ${n} phiếu)` });
+    }
+    if (ties.length) {
+      setP(3, `Có ${ties.length} ảnh hoà phiếu – chờ bạn xác nhận…`);
+      ties.sort((a, b) => a.im.filename.localeCompare(b.im.filename, 'vi', { numeric: true }));
+      const extra = [other.none ? `${other.none} ảnh chưa ai phân loại` : '', other.only5 ? `${other.only5} ảnh chỉ được chọn "Cân nhắc"` : ''].filter(Boolean).join(', ');
+      const ans = await askTies(ties, extra ? `Ngoài ra: ${extra} – cũng sẽ nằm trong thư mục "chua-thong-nhat".` : '', bname);
+      if (ans !== 'go') { setP(0, 'Đã huỷ tải ảnh'); return; }
+    }
     const names = REGION_CLASSES.map(c => c.name);
     await signUrls(images);
     const enc = new TextEncoder(), files = [], used = new Set();
@@ -2183,7 +2202,27 @@ async function exportLabeled(batchId) {
     setP(100, `Đã xuất ${images.length - failed} ảnh · ${fmtBytes(zip.size)}`);
     toast(`Đã xuất ${images.length - failed} ảnh (${summary})${failed ? ` · ${failed} ảnh không tải được` : ''}`, 9000);
   } catch (e) { toast(e.message); $('#uploadLabel').textContent = '⚠ ' + e.message; }
-  setTimeout(() => prog.classList.add('hidden'), 5000);
+  finally { setTimeout(() => prog.classList.add('hidden'), 3000); }
+}
+// hộp thoại liệt kê ảnh hoà phiếu: 'go' = vẫn tải, 'cancel' = huỷ (kể cả khi bấm "Mở ảnh" để xử lý)
+function askTies(ties, extra, bname) {
+  const dlg = $('#tieDialog');
+  $('#tieTitle').textContent = `⚠ Có ${ties.length} ảnh hoà phiếu`;
+  $('#tieNote').textContent = 'Các ảnh này chưa có độ thống nhất nên sẽ nằm trong thư mục "chua-thong-nhat", không vào thư mục 0–4. Nên cho thêm người (hoặc bác sĩ) phân loại để phá hoà trước khi tải.';
+  $('#tieList').innerHTML = ties.map((t, k) => `<li><span><span class="tn">${esc(t.im.filename)}</span> <span class="muted">· ${esc(bname.get(t.im.batch_id) || '')}</span><br><span class="tv">${esc(t.text)}</span></span><button class="link" data-k="${k}">Mở ảnh</button></li>`).join('');
+  $('#tieOther').textContent = extra;
+  return new Promise(res => {
+    const done = v => { if (dlg.open) dlg.close(); res(v); };
+    $('#tieGo').onclick = () => done('go');
+    $('#tieCancel').onclick = () => done('cancel');
+    dlg.oncancel = e => { e.preventDefault(); done('cancel'); };   // phím Esc
+    $('#tieList').onclick = e => {
+      const b = e.target.closest('[data-k]'); if (!b) return;
+      const t = ties[Number(b.dataset.k)]; done('cancel');
+      openImageFromSummary(t.im.batch_id, t.im.id).catch(err => toast(err.message));
+    };
+    dlg.showModal();
+  });
 }
 $('#exportLabeled').onclick = () => state.batchId && exportLabeled(state.batchId);
 $('#exportLabeledAll').onclick = () => exportLabeled(null);
