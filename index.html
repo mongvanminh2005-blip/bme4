@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M16 2C16 2 6 14 6 20a10 10 0 0 0 20 0C26 14 16 2 16 2z%27 fill=%27%23e9a93a%27/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="style.css?v=40" />
+  <link rel="stylesheet" href="style.css?v=41" />
 </head>
 <body>
   <!-- ========== AUTH ========== -->
@@ -69,6 +69,7 @@
       <nav class="nav-tabs">
         <button class="nav-tab active" data-view="grade">Phân loại</button>
         <button class="nav-tab" data-view="summary">Tổng kết</button>
+        <button class="nav-tab" data-view="agree">Bộ ảnh thống nhất</button>
         <button class="nav-tab" data-view="color">Phân tích màu</button>
       </nav>
       <div class="live" id="liveStatus" title="Trạng thái đồng bộ"><i></i><span>Đang kết nối…</span></div>
@@ -324,6 +325,23 @@
           </div>
         </section>
 
+        <section class="summary hidden" id="agreePanel">
+          <div class="ws-head">
+            <div class="ws-title"><h2 class="admin-title">Bộ ảnh thống nhất</h2>
+              <span class="muted" id="agreeInfo"></span></div>
+            <div class="ws-actions">
+              <button class="btn outline sm" id="agreeExport" title="Tải ảnh của lô này về máy, xếp vào thư mục 0–4 theo độ đã thống nhất, kèm file vùng khoanh và bảng nhãn (ZIP)">⬇ Tải bộ ảnh (ZIP)</button>
+            </div>
+          </div>
+          <p class="empty-row muted hidden" id="agreeEmpty">Chọn một lô ở cột bên trái để xem bộ ảnh thống nhất của lô đó.</p>
+          <div id="agreeBody">
+            <div class="cards agree-cards" id="agreeCards"></div>
+            <div class="filters" id="agreeFilters"></div>
+            <p class="muted small agree-rule">Độ của mỗi ảnh lấy theo thứ tự: <b>quản trị viên chốt</b> → <b>bác sĩ</b> → <b>đa số người phân loại</b> (không tính "Cân nhắc"). Ảnh hoà phiếu chờ quản trị viên chốt.</p>
+            <div id="agreeList"></div>
+          </div>
+        </section>
+
         <section class="trash hidden" id="trashPanel">
           <div class="ws-head">
             <div class="ws-title"><h2 class="admin-title">Thùng rác</h2>
@@ -405,6 +423,6 @@
   </dialog>
   <script src="seg.js?v=41"></script>
   <script src="color.js?v=40"></script>
-  <script src="app.js?v=44"></script>
+  <script src="app.js?v=45"></script>
 </body>
 </html>

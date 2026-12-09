@@ -180,6 +180,11 @@ function connectLive() {
         if (state.currentId === d.id) state.currentId = view()[0]?.id ?? null;
         renderAll(); showCurrent(); return;
       }
+      if (img && (img.final_grade ?? null) !== (d.final_grade ?? null)) {   // quản trị viên chốt / bỏ chốt độ
+        Object.assign(img, { final_grade: d.final_grade ?? null, final_by: d.final_by ?? null, final_at: d.final_at ?? null });
+        if (d.id === state.currentId) renderDiffBar(img);
+        if (state.view === 'agree') renderAgreeSoon();
+      }
       const editingThis = seg.editing && d.id === state.currentId;
       if (img && !editingThis && JSON.stringify(img.regions ?? null) !== JSON.stringify(d.regions ?? null)) {
         Object.assign(img, { regions: d.regions, regions_source: d.regions_source, regions_at: d.regions_at });
@@ -206,6 +211,7 @@ function connectLive() {
       }
       refreshBatches();
       if (state.view === 'summary') refreshSummarySoon();
+      if (state.view === 'agree') renderAgreeSoon();
     })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'images' }, p => {
       if (p.new.batch_id === state.batchId && !state.images.some(i => i.id === p.new.id)) refreshCurrent();
@@ -283,7 +289,7 @@ $('#shuffleBtn').onclick = () => {
 };
 async function fetchImages(batchId) {
   const imgs = await fetchAll(() => sb.from('images')
-    .select('id, batch_id, user_id, filename, rel_path, storage_path, regions, regions_source, regions_at')
+    .select('id, batch_id, user_id, filename, rel_path, storage_path, regions, regions_source, regions_at, final_grade, final_by, final_at')
     .eq('batch_id', batchId).is('deleted_at', null).order('rel_path').order('id'));
   // điểm của mọi người trong lô (mỗi người có điểm riêng)
   const all = await fetchAll(() => sb.from('ratings')
@@ -311,25 +317,33 @@ const urlOf = img => state.urls.get(img.storage_path)?.url || '';
 async function openBatch(id) {
   closeAdmin();
   if (state.pick) setPick(false);
-  if (state.view !== 'grade') { state.view = 'grade'; document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.view === 'grade')); $('#summaryPanel').classList.add('hidden'); $('#trashPanel').classList.add('hidden'); $('#colorPanel').classList.add('hidden'); $('#trashBtn').classList.remove('active'); }
+  const stay = state.view === 'agree';   // đang xem bộ ảnh thống nhất: giữ nguyên tab, chỉ đổi lô
+  if (state.view !== 'grade' && !stay) { state.view = 'grade'; document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.view === 'grade')); $('#summaryPanel').classList.add('hidden'); $('#agreePanel').classList.add('hidden'); $('#trashPanel').classList.add('hidden'); $('#colorPanel').classList.add('hidden'); $('#trashBtn').classList.remove('active'); }
   state.batchId = id; state.filter = 'all';
   localStorage.setItem('batchId', id);
   renderBatches();
-  try { state.images = await fetchImages(id); } catch (e) { return toast(e.message); }
+  if (stay) { $('#agreeBody').classList.add('loading'); $('#agreeInfo').textContent = 'Đang tải lô…'; }
+  let imgs;
+  try { imgs = await fetchImages(id); } catch (e) { $('#agreeBody').classList.remove('loading'); return toast(e.message); }
+  if (state.batchId !== id) return;   // đã bấm sang lô khác trong lúc đang tải
+  state.images = imgs;
   state.currentId = (state.images.find(i => i.grade === null) || state.images[0])?.id ?? null;
-  $('#workspace').classList.remove('hidden'); $('#emptyState').classList.add('hidden');
+  if (state.view === 'grade') { $('#workspace').classList.remove('hidden'); $('#emptyState').classList.add('hidden'); }
   renderAll(); showCurrent();
+  if (state.view === 'agree') renderAgree();
 }
 async function refreshImages() {
   const imgs = await fetchImages(state.batchId);
   state.images = imgs;
   if (!imgs.some(i => i.id === state.currentId)) state.currentId = imgs[0]?.id ?? null;
   renderAll(); showCurrent();
+  if (state.view === 'agree') renderAgree();
 }
 function closeBatch() {
   state.batchId = null; state.images = []; state.currentId = null;
   localStorage.removeItem('batchId');
   $('#workspace').classList.add('hidden'); renderBatches();
+  if (state.view === 'agree') renderAgree();
 }
 
 // ---------- workspace rendering ----------
@@ -450,7 +464,9 @@ function renderDiffBar(img) {
   const list = state.images.filter(isDiff), k = list.indexOf(img);
   const who = [[state.user.id, img.grade], ...[...img.others].sort((a, b) => isDoctor(b[0]) - isDoctor(a[0]))].map(([u, g]) =>
     `<span class="dchip ${isDoctor(u) ? 'doc' : ''}">${roleTag(u)} ${u === state.user.id ? 'Bạn' : esc(nameOfUser(u))}: <b>${g}</b></span>`).join('');
-  const msg = doc === null ? '<span class="dmsg">⚠ Ảnh này được phân loại khác nhau</span>'
+  const fin = img.final_grade ?? null;
+  const msg = fin !== null ? `<span class="dmsg ok">🔒 Quản trị viên đã chốt độ ${fin}</span>`
+    : doc === null ? '<span class="dmsg">⚠ Ảnh này được phân loại khác nhau</span>'
     : doc === img.grade ? `<span class="dmsg ok">🩺 Trùng kết quả bác sĩ (độ ${doc})</span>`
     : `<span class="dmsg">🩺 Bác sĩ chọn độ ${doc}, bạn chọn độ ${img.grade}</span>`;
   bar.classList.toggle('agree', doc !== null && doc === img.grade && !isDiff(img));
@@ -672,7 +688,7 @@ async function loadRatingData(batchId) {
   // chỉ lấy lô / ảnh chưa nằm trong thùng rác
   const active = new Set((await fetchAll(() => sb.from('batch_stats').select('id').order('id'))).map(b => b.id));
   const images = (await fetchAll(() => {
-    const q = sb.from('images').select('id, batch_id, user_id, filename, rel_path, storage_path, regions, regions_source').is('deleted_at', null).order('batch_id').order('rel_path').order('id');
+    const q = sb.from('images').select('id, batch_id, user_id, filename, rel_path, storage_path, regions, regions_source, final_grade').is('deleted_at', null).order('batch_id').order('rel_path').order('id');
     return batchId ? q.eq('batch_id', batchId) : q;
   })).filter(i => active.has(i.batch_id));
   const ids = new Set(images.map(i => i.id));
@@ -713,7 +729,7 @@ async function buildCsv(batchId) {
     const e = v => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+(\.\d+)?$/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
     const head = ['Lô', 'Người tải', 'Đường dẫn', 'Tên file', ...raters.map(u => `Độ – ${nameOfUser(u)} (${ROLE_LABEL[roleOf(u)]})`),
       'Số người phân loại', 'Độ phổ biến nhất', 'Mức', 'Đồng thuận', 'Chênh lệch (0–4)', 'Ghi chú',
-      'Khoanh vùng', 'Plasma / (plasma + hồng cầu) theo chiều cao (%)'];
+      'Khoanh vùng', 'Plasma / (plasma + hồng cầu) theo chiều cao (%)', 'Độ chốt (quản trị viên)'];
     const lines = [head.map(e).join(',')];
     images.forEach(im => {
       const m = byImg.get(im.id) || new Map();
@@ -726,7 +742,7 @@ async function buildCsv(batchId) {
         md.length === 1 ? md[0] : md.join('/'), md.length === 1 ? labelOf(md[0]) : '',
         gs.length >= 2 ? (new Set(gs).size === 1 ? 'Đồng ý' : 'Khác nhau') : '',
         num.length >= 2 ? Math.max(...num) - Math.min(...num) : '', notes,
-        im.regions ? (im.regions_source === 'manual' ? 'Chỉnh tay' : 'AI') : '', plasmaRatio(im.regions)].map(e).join(','));
+        im.regions ? (im.regions_source === 'manual' ? 'Chỉnh tay' : 'AI') : '', plasmaRatio(im.regions), im.final_grade ?? ''].map(e).join(','));
     });
     return { text: '﻿' + lines.join('\r\n'),
       name: batchId ? `ket-qua-${(batchName.get(batchId) || 'lo').replace(/[\\/:*?"<>|]/g, '_')}.csv` : 'ket-qua-tat-ca.csv' };
@@ -848,6 +864,7 @@ function setView(v) {
   state.view = v;
   document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   $('#summaryPanel').classList.toggle('hidden', v !== 'summary');
+  $('#agreePanel').classList.toggle('hidden', v !== 'agree');
   $('#colorPanel').classList.toggle('hidden', v !== 'color');
   $('#trashPanel').classList.toggle('hidden', v !== 'trash');
   $('#trashBtn').classList.toggle('active', v === 'trash');
@@ -860,6 +877,10 @@ function setView(v) {
     $('#workspace').classList.add('hidden'); $('#emptyState').classList.add('hidden');
   }
   if (v === 'summary') refreshSummary();
+  if (v === 'agree') {
+    const saved = state.batches.find(b => b.id === Number(localStorage.getItem('batchId'))) || state.batches[0];
+    if (!state.batchId && saved) openBatch(saved.id); else renderAgree();
+  }
   if (v === 'color') refreshColor();
   if (v === 'trash') refreshTrash();
 }
@@ -871,7 +892,7 @@ function closeAdmin() {
 async function openAdmin() {
   state.view = 'admin';
   document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
-  $('#summaryPanel').classList.add('hidden'); $('#trashPanel').classList.add('hidden'); $('#colorPanel').classList.add('hidden');
+  $('#summaryPanel').classList.add('hidden'); $('#agreePanel').classList.add('hidden'); $('#trashPanel').classList.add('hidden'); $('#colorPanel').classList.add('hidden');
   state.adminOpen = true;
   $('#adminBtn').classList.add('active');
   $('#workspace').classList.add('hidden'); $('#emptyState').classList.add('hidden');
@@ -1835,7 +1856,7 @@ function renderSummary() {
     <div class="dis" data-b="${x.im.batch_id}" data-i="${x.im.id}">
       <div class="dthumb"><img loading="lazy" data-path="${esc(x.im.storage_path)}" alt=""></div>
       <div class="dinfo"><div class="dname">${esc(x.im.rel_path)}</div><div class="muted">${esc(x.batch || '')}</div>
-        <div class="dgrades">${x.entries.map(([u, g]) => `<span class="gchip" data-g="${g}" title="${esc(nameOfUser(u))}: ${GRADES[g].label}">${esc(nameOfUser(u))} <b>${g}</b></span>`).join('')}</div></div>
+        <div class="dgrades">${x.entries.map(([u, g]) => `<span class="gchip" data-g="${g}" title="${esc(nameOfUser(u))}: ${GRADES[g].label}">${esc(nameOfUser(u))} <b>${g}</b></span>`).join('')}${x.im.final_grade != null ? `<span class="gchip final" data-g="${x.im.final_grade}" title="Quản trị viên đã chốt độ ${x.im.final_grade}">🔒 Chốt <b>${x.im.final_grade}</b></span>` : ''}</div></div>
       <div class="dspread"><b>${x.spread}</b><span>độ lệch</span></div>
       <button class="btn outline sm">Mở ảnh</button>
     </div>`).join('') + (d.disagree.length > list.length ? `<button class="btn outline sm more" id="sumMore">Xem thêm ${d.disagree.length - list.length} ảnh</button>` : '')
@@ -1847,9 +1868,115 @@ function renderSummary() {
 }
 async function openImageFromSummary(batchId, imageId) {
   if (!state.batches.some(b => b.id === batchId)) { state.scope = 'all'; localStorage.setItem('pg-scope', 'all'); renderScope(); await loadBatches(); }
+  if (state.view === 'agree') setView('grade');
   await openBatch(batchId);
   state.filter = 'all'; renderAll(); select(imageId);
 }
+
+// ---------- BỘ ẢNH THỐNG NHẤT (lô đang mở) ----------
+// Độ cuối của ảnh: quản trị viên chốt → bác sĩ → đa số người phân loại (không tính "Cân nhắc").
+// Ảnh hoà phiếu (hoặc chỉ có phiếu "Cân nhắc") chờ quản trị viên chốt; độ đã chốt được dùng khi tải ZIP.
+let agreeFilter = 'all';
+const renderAgreeSoon = debounce(() => renderAgree(), 300);
+const AGREE_GROUPS = [
+  ['fix', 'Cần chốt', 'Hoà phiếu hoặc chỉ có phiếu "Cân nhắc" – quản trị viên chọn độ cuối cho từng ảnh.'],
+  ...GRADES.filter(x => x.g <= 4).map(({ g, label }) => [String(g), `Độ ${g} · ${label}`, '']),
+  ['none', 'Chưa ai phân loại', ''],
+];
+// phiếu của mọi người cho một ảnh trong lô đang mở: [[user_id, độ], ...]
+const votesOf = img => [...(img.grade !== null ? [[state.user.id, img.grade]] : []), ...(img.others ? img.others.entries() : [])];
+function agreeOf(img) {
+  const v = votesOf(img), num = v.filter(([, g]) => g !== 5).map(([, g]) => g);
+  const fin = img.final_grade ?? null, doc = doctorRef(v), maj = majorityGrade(v.map(([user_id, grade]) => ({ user_id, grade })));
+  const kind = fin !== null ? 'final' : doc !== null ? 'doctor' : maj !== null ? 'majority' : !v.length ? 'none' : !num.length ? 'only5' : 'tie';
+  const counts = [0, 0, 0, 0, 0]; num.forEach(g => counts[g]++);
+  const n = Math.max(...counts), top = num.length ? counts.map((c, i) => c === n ? i : -1).filter(i => i >= 0) : [];
+  return { g: fin ?? maj, kind, v, num, counts, top };
+}
+const agreeKey = a => a.g !== null ? String(a.g) : a.kind === 'none' ? 'none' : 'fix';
+function agreeBasis(im, a) {
+  if (a.kind === 'final') return `🔒 Quản trị viên chốt${im.final_by ? ' · ' + esc(nameOfUser(im.final_by)) : ''}`;
+  if (a.kind === 'doctor') return '🩺 Theo bác sĩ';
+  if (a.kind === 'majority') {
+    const k = a.counts[a.g], t = a.num.length;
+    return t === 1 ? 'Chỉ có 1 phiếu' : k === t ? `Cả ${t} phiếu cùng độ` : `Đa số ${k}/${t} phiếu`;
+  }
+  if (a.kind === 'tie') return `Hoà giữa độ ${a.top.join(' và ')} (mỗi độ ${a.counts[a.top[0]]} phiếu)`;
+  if (a.kind === 'only5') return 'Chỉ có phiếu "Cân nhắc"';
+  return 'Chưa ai phân loại';
+}
+function agreeCard({ im, a }) {
+  const fix = a.g === null && a.kind !== 'none', admin = !!state.isAdmin;
+  const chips = a.v.map(([u, g]) => `<span class="gchip" data-g="${g}" title="${esc(nameOfUser(u))}: ${esc(GRADES[g].label)}">${isDoctor(u) ? '🩺 ' : ''}${esc(u === state.user.id ? 'Bạn' : nameOfUser(u))} <b>${g}</b></span>`).join('');
+  const act = fix ? (admin
+      ? `<div class="afix"><span>Chốt độ:</span>${[0, 1, 2, 3, 4].map(g => `<button data-g="${g}" data-fix="${g}" class="${a.top.includes(g) ? 'top' : ''}" title="Chốt độ ${g} · ${GRADES[g].label}">${g}</button>`).join('')}</div>`
+      : '<div class="muted small">Chờ quản trị viên chốt</div>')
+    : admin && a.kind === 'final' ? '<button class="link" data-unfix="1" title="Bỏ độ đã chốt, quay về kết quả của người phân loại">Bỏ chốt</button>' : '';
+  return `<div class="acard ${fix ? 'fix' : ''} ${a.kind === 'final' ? 'final' : ''}" data-id="${im.id}">
+    <div class="athumb" title="Mở ảnh ở tab Phân loại"><img loading="lazy" alt="" data-path="${esc(im.storage_path)}"></div>
+    <div class="ainfo">
+      <div class="aname" title="${esc(im.rel_path)}">${esc(im.filename)}</div>
+      <div class="abasis ${a.kind}">${agreeBasis(im, a)}</div>
+      ${chips ? `<div class="dgrades">${chips}</div>` : ''}${act}
+    </div></div>`;
+}
+function renderAgree() {
+  if (state.view !== 'agree') return;
+  const b = batch();
+  $('#agreeBody').classList.remove('loading');
+  $('#agreeEmpty').classList.toggle('hidden', !!b);
+  $('#agreeBody').classList.toggle('hidden', !b);
+  $('#agreeExport').disabled = !b || !state.images.length;
+  if (!b) { $('#agreeInfo').textContent = 'Chưa mở lô nào'; return; }
+  const groups = new Map(AGREE_GROUPS.map(([k]) => [k, []]));
+  state.images.forEach(im => { const a = agreeOf(im); groups.get(agreeKey(a)).push({ im, a }); });
+  groups.forEach(list => list.sort((x, y) => x.im.filename.localeCompare(y.im.filename, 'vi', { numeric: true })));
+  const total = state.images.length, nFix = groups.get('fix').length, nNone = groups.get('none').length;
+  const nFinal = state.images.filter(im => im.final_grade !== null && im.final_grade !== undefined).length;
+  $('#agreeInfo').textContent = `Lô "${b.name}" · ${total} ảnh`;
+  $('#agreeCards').innerHTML = [
+    ['Đã có độ thống nhất', `${total - nFix - nNone}<small> / ${total}</small>`, ''],
+    ['Cần chốt (hoà phiếu)', nFix, nFix ? 'warn' : ''],
+    ['Quản trị viên đã chốt', nFinal, ''],
+    ['Chưa ai phân loại', nNone, ''],
+  ].map(([k, v, cls]) => `<div class="card ${cls}"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+  if (!groups.has(agreeFilter)) agreeFilter = 'all';
+  $('#agreeFilters').innerHTML = [['all', 'Tất cả', total], ...AGREE_GROUPS.map(([k]) => [k, k === 'fix' ? 'Cần chốt' : k === 'none' ? 'Chưa phân loại' : `Độ ${k}`, groups.get(k).length])]
+    .map(([k, label, n]) => `<button class="chip ${agreeFilter === k ? 'active' : ''} ${k === 'fix' && n ? 'diffchip' : ''}" data-f="${k}">${label}<span class="c">${n}</span></button>`).join('');
+  const show = AGREE_GROUPS.filter(([k]) => (agreeFilter === 'all' || agreeFilter === k) && groups.get(k).length);
+  $('#agreeList').innerHTML = show.length ? show.map(([k, label, hint]) => `
+    <section class="agroup">
+      <h3>${/^\d$/.test(k) ? `<span class="gdot" data-g="${k}">${k}</span>` : ''}${esc(label)} <span class="muted">· ${groups.get(k).length} ảnh</span></h3>
+      ${hint ? `<p class="muted small">${hint}</p>` : ''}
+      <div class="agrid ${k === 'fix' ? 'fix' : ''}">${groups.get(k).map(agreeCard).join('')}</div>
+    </section>`).join('')
+    : `<p class="muted empty-row">${total ? 'Không có ảnh nào trong mục này.' : 'Lô này chưa có ảnh.'}</p>`;
+  const imgs = [...$('#agreeList').querySelectorAll('img[data-path]')];
+  const setSrc = () => imgs.forEach(i => { const u = state.urls.get(i.dataset.path)?.url; if (u && i.getAttribute('src') !== u) i.src = u; });
+  setSrc();
+  signUrls(state.images).then(setSrc).catch(() => {});
+}
+// quản trị viên chốt độ cuối (g = null: bỏ chốt); máy chủ chỉ cho quản trị viên và tự ghi người chốt
+async function setFinal(id, g) {
+  const img = state.images.find(i => i.id === id);
+  if (!img || !state.isAdmin) return;
+  try {
+    const r = check(await sb.from('images').update({ final_grade: g }).eq('id', id).select('final_grade, final_by, final_at').single());
+    Object.assign(img, { final_grade: r?.final_grade ?? g, final_by: r?.final_by ?? null, final_at: r?.final_at ?? null });
+    toast(g === null ? `Đã bỏ chốt ảnh ${img.filename}` : `Đã chốt độ ${g} cho ảnh ${img.filename}`);
+  } catch (e) { toast(e.message); }
+  renderAgree();
+  if (id === state.currentId) renderDiffBar(img);
+}
+$('#agreeFilters').onclick = e => { const c = e.target.closest('[data-f]'); if (!c) return; agreeFilter = c.dataset.f; renderAgree(); };
+$('#agreeList').onclick = e => {
+  const card = e.target.closest('.acard'); if (!card) return;
+  const id = Number(card.dataset.id), fix = e.target.closest('[data-fix]');
+  if (fix) return setFinal(id, Number(fix.dataset.fix));
+  if (e.target.closest('[data-unfix]')) return setFinal(id, null);
+  if (e.target.closest('.athumb, .aname')) { setView('grade'); state.filter = 'all'; renderAll(); select(id); }
+};
+$('#agreeExport').onclick = () => state.batchId && exportLabeled(state.batchId);
 
 
 // ---------- GỘP LÔ ----------
@@ -2096,8 +2223,8 @@ $('#trainManual').onclick = () => exportTrainSet(true);
 $('#trainAll').onclick = () => exportTrainSet(false);
 
 // ---------- tải ảnh đã gán nhãn: xếp vào thư mục 0–4 theo độ đã thống nhất ----------
-// Độ thống nhất = majorityGrade(): có bác sĩ phân loại thì lấy độ các bác sĩ chọn nhiều nhất,
-// chưa có bác sĩ thì lấy độ được nhiều người phân loại chọn nhất. Không tính "Cân nhắc" (độ 5); hoà phiếu = chưa thống nhất.
+// Độ thống nhất: quản trị viên đã chốt thì lấy độ đã chốt; nếu chưa, majorityGrade(): có bác sĩ phân loại thì lấy độ
+// các bác sĩ chọn nhiều nhất, chưa có bác sĩ thì lấy độ được nhiều người phân loại chọn nhất. Không tính "Cân nhắc" (độ 5); hoà phiếu = chưa thống nhất.
 // Mỗi ảnh kèm file .json vùng khoanh dạng X-AnyLabeling (toạ độ theo đúng ảnh tải về).
 async function exportLabeled(batchId) {
   const prog = $('#uploadProgress'); prog.classList.remove('hidden');
@@ -2113,7 +2240,7 @@ async function exportLabeled(batchId) {
     const ties = [], other = { none: 0, only5: 0 };
     for (const im of images) {
       const rs = byImg.get(im.id) || [];
-      if (majorityGrade(rs) !== null) continue;
+      if ((im.final_grade ?? majorityGrade(rs)) !== null) continue;
       if (!rs.length) { other.none++; continue; }
       const g = rs.map(r => r.grade).filter(x => x !== 5);
       if (!g.length) { other.only5++; continue; }
@@ -2140,9 +2267,9 @@ async function exportLabeled(batchId) {
         const im = images[next++];
         try {
           const rs = byImg.get(im.id) || [];
-          const g = majorityGrade(rs);
+          const fin = im.final_grade ?? null, g = fin ?? majorityGrade(rs);
           const fromDoctor = doctorRef(rs.map(r => [r.user_id, r.grade])) !== null;
-          const basis = g !== null ? (fromDoctor ? 'Bác sĩ' : 'Đa số người phân loại')
+          const basis = fin !== null ? 'Quản trị viên chốt' : g !== null ? (fromDoctor ? 'Bác sĩ' : 'Đa số người phân loại')
             : !rs.length ? 'Chưa ai phân loại' : rs.every(r => r.grade === 5) ? 'Chỉ chọn "Cân nhắc"' : 'Hoà phiếu';
           const folder = g === null ? 'chua-thong-nhat' : String(g);
           const res = await fetch(urlOf(im)); if (!res.ok) throw new Error(res.status);
@@ -2187,6 +2314,7 @@ async function exportLabeled(batchId) {
       'chua-thong-nhat/     ảnh chưa có độ thống nhất (chưa ai phân loại, hoà phiếu, hoặc chỉ chọn "Cân nhắc")',
       '*.json               vùng khoanh (nắp, Headspace, plasma, hồng cầu) – mở được bằng X-AnyLabeling', '',
       'Cách lấy độ thống nhất:',
+      '  - Ảnh quản trị viên đã chốt (tab "Bộ ảnh thống nhất"): lấy độ đã chốt.',
       '  - Ảnh có bác sĩ phân loại: lấy độ được các bác sĩ chọn nhiều nhất.',
       '  - Chưa có bác sĩ: lấy độ được nhiều người phân loại chọn nhất.',
       '  - Không tính lựa chọn "Cân nhắc" (độ 5). Hoà phiếu thì chưa thống nhất.', '',
@@ -2208,7 +2336,7 @@ async function exportLabeled(batchId) {
 function askTies(ties, extra, bname) {
   const dlg = $('#tieDialog');
   $('#tieTitle').textContent = `⚠ Có ${ties.length} ảnh hoà phiếu`;
-  $('#tieNote').textContent = 'Các ảnh này chưa có độ thống nhất nên sẽ nằm trong thư mục "chua-thong-nhat", không vào thư mục 0–4. Nên cho thêm người (hoặc bác sĩ) phân loại để phá hoà trước khi tải.';
+  $('#tieNote').textContent = 'Các ảnh này chưa có độ thống nhất nên sẽ nằm trong thư mục "chua-thong-nhat", không vào thư mục 0–4. Nên cho thêm người (hoặc bác sĩ) phân loại, hoặc quản trị viên chốt độ ở tab "Bộ ảnh thống nhất", trước khi tải.';
   $('#tieList').innerHTML = ties.map((t, k) => `<li><span><span class="tn">${esc(t.im.filename)}</span> <span class="muted">· ${esc(bname.get(t.im.batch_id) || '')}</span><br><span class="tv">${esc(t.text)}</span></span><button class="link" data-k="${k}">Mở ảnh</button></li>`).join('');
   $('#tieOther').textContent = extra;
   return new Promise(res => {
@@ -2359,7 +2487,7 @@ async function refreshColor() {
     const byImg = new Map();
     ratings.forEach(r => { if (!byImg.has(r.image_id)) byImg.set(r.image_id, []); byImg.get(r.image_id).push(r); });
     await signUrls(images.filter(i => !RAW_EXT.test(i.storage_path)));
-    colData = images.map(im => ({ im, batch: bname.get(im.batch_id) || '', rs: byImg.get(im.id) || [], human: majorityGrade(byImg.get(im.id) || []), feat: null, pred: null, key: rowKey(im) }));
+    colData = images.map(im => ({ im, batch: bname.get(im.batch_id) || '', rs: byImg.get(im.id) || [], human: im.final_grade ?? majorityGrade(byImg.get(im.id) || []), feat: null, pred: null, key: rowKey(im) }));
     if (colMode === 'one') return colOneRun(run);
     renderColor();
     // phân tích (4 ảnh cùng lúc), hiện dần kết quả
