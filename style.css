@@ -677,3 +677,13 @@ table.matrix td.self, table.matrix td.na { background: #f3f5f7; color: var(--mut
   .nav-tab { white-space: nowrap; flex: none; }
   .agrid.fix { grid-template-columns: 1fr; }
 }
+/* ca đặc biệt của mô hình màu */
+.qverdict.review { color: #a16207; }
+.qflags { list-style: none; margin: 4px 0 6px; padding: 0; font-size: 12.5px; }
+.qflags li { margin: 2px 0; }
+.qflags li.warn { color: #a16207; }
+.qflags li.info { color: var(--muted); }
+.flagmark { cursor: help; font-size: 13px; }
+.flagmark.warn { color: #a16207; }
+.flagmark.info { color: var(--muted); }
+.prow .tr { color: #a16207; }
