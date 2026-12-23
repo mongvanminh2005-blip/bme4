@@ -55,6 +55,7 @@ const PlasmaColor = (() => {
     const md = mx.getImageData(0, 0, w, h).data;
     let mask = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) mask[i] = md[i * 4 + 3] > 127 ? 1 : 0;
+    let nMask = 0, nGlare = 0, nDark = 0, nBright = 0;
     // co viền (tương đương cv2.erode kernel 5x5)
     for (let it = 0; it < ERODE_R; it++) {
       const m2 = new Uint8Array(w * h);
@@ -67,11 +68,13 @@ const PlasmaColor = (() => {
     const Ls = [], As = [], Bs = [], Rs = [], Gs = [], BBs = [], Ss = [], gch = [], rch = [];
     for (let i = 0; i < w * h; i++) {
       if (!mask[i]) continue;
+      nMask++;
       const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
       const gray = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
-      if (gray >= GLARE) continue;
+      if (gray >= GLARE) { nGlare++; continue; }
       const [L, a, bb] = lab8(r, g, b);
-      if (L < L_MIN || L > L_MAX) continue;
+      if (L < L_MIN) { nDark++; continue; }
+      if (L > L_MAX) { nBright++; continue; }
       Ls.push(L); As.push(a); Bs.push(bb); Rs.push(r); Gs.push(g); BBs.push(b);
       const mxv = Math.max(r, g, b), mnv = Math.min(r, g, b);
       Ss.push(mxv ? Math.round((mxv - mnv) * 255 / mxv) : 0);
@@ -89,6 +92,10 @@ const PlasmaColor = (() => {
       R: median(Rs), G: median(Gs), B: median(BBs),
       S: median(Ss), g_chrom: median(gch), r_chrom: median(rch),
       color: colorName(L, a, b), ratio,
+      nMask, nGlare, nDark, nBright,
+      plasmaConf: pl.conf ?? null,
+      nPlasma: regions.filter(r => r.name === 'plasma' && r.pts?.length >= 3).length,
+      hasBloodcell: regions.some(r => r.name === 'bloodcell'),
     };
   }
 
@@ -112,7 +119,42 @@ const PlasmaColor = (() => {
     const mx = Math.max(...sc), ex = sc.map(v => Math.exp(v - mx)), sum = ex.reduce((s, v) => s + v, 0);
     const probs = ex.map(v => v / sum);
     const k = probs.indexOf(Math.max(...probs));
-    return { pLoai, loai: pLoai >= rj.threshold, grade: gm.classes[k], gradeProb: probs[k], probs };
+    const out = { pLoai, loai: pLoai >= rj.threshold, grade: gm.classes[k], gradeProb: probs[k], probs, z };
+    out.flags = checkFlags(feat, out);
+    out.review = out.flags.some(f => f.level === 'warn');
+    return out;
+  }
+
+  // ---- ca đặc biệt: những kết quả không nên tin ngay, cần người xem lại ----
+  // level 'warn' -> kết luận thành "CẦN XEM LẠI"; 'info' -> chỉ ghi chú
+  const BORDER = 0.08, Z_OOD = 3, GRADE_P_LOW = 0.4, SEG_CONF_LOW = 0.5, MIN_GOOD = 500, KEPT_LOW = 0.5;
+  function checkFlags(feat, p) {
+    const out = [], add = (code, level, text) => out.push({ code, level, text });
+    const thr = model.reject.threshold, hiGrade = p.grade >= 3;
+    // 1. hai mô hình mâu thuẫn: Loại nhưng độ 0–2, hoặc Nhận nhưng độ 3–4
+    if (p.loai !== hiGrade) add('conflict', 'warn', `Mô hình Nhận/Loại (${p.loai ? 'Loại' : 'Nhận'}) và độ ước tính (độ ${p.grade}) không thống nhất`);
+    // 2. sát ngưỡng Loại
+    if (Math.abs(p.pLoai - thr) < BORDER) add('border', 'warn', `Xác suất Loại ${Math.round(p.pLoai * 100)}% sát ngưỡng ${Math.round(thr * 100)}%`);
+    // 3. màu nằm ngoài vùng dữ liệu đã học
+    const far = model.features.filter((k, j) => Math.abs(p.z[j]) > Z_OOD);
+    if (far.length) add('ood', 'warn', `Màu nằm ngoài vùng ảnh đã học (${far.join(', ')} lệch > ${Z_OOD} độ lệch chuẩn)`);
+    // 4. màu bất thường: huyết tương bình thường ngả vàng/cam
+    const Lp = feat.L * 100 / 255;
+    if (feat.color === 'Đỏ/Hồng') add('red', 'warn', 'Huyết tương ngả đỏ/hồng: có thể tan máu hoặc lẫn hồng cầu – mô hình chưa học ca này');
+    else if (feat.C < 10 && Lp > 60) add('pale', 'info', 'Huyết tương gần như không màu: trong suốt hoặc trắng đục (nhiễm mỡ) – mô hình màu không phân biệt được, nên xem bằng mắt');
+    else if (feat.color !== 'Cam/Vàng') add('hue', 'warn', `Màu huyết tương bất thường (${feat.color}) – mô hình chỉ học màu vàng/cam`);
+    // 5. khoanh vùng / chất lượng ảnh
+    if (feat.plasmaConf != null && feat.plasmaConf < SEG_CONF_LOW) add('seg', 'warn', `AI khoanh vùng huyết tương chưa chắc chắn (${Math.round(feat.plasmaConf * 100)}%)`);
+    if (feat.n < MIN_GOOD) add('few', 'warn', `Vùng huyết tương lấy màu quá nhỏ (${feat.n} điểm ảnh)`);
+    if (feat.nMask && feat.n / feat.nMask < KEPT_LOW) {
+      const why = [[feat.nGlare, 'loá sáng'], [feat.nDark, 'quá tối'], [feat.nBright, 'quá sáng']].sort((a, b) => b[0] - a[0])[0][1];
+      add('light', 'warn', `Chỉ dùng được ${Math.round(feat.n / feat.nMask * 100)}% vùng huyết tương, phần còn lại bị ${why} – nên chụp lại`);
+    }
+    if (feat.nPlasma > 1) add('multi', 'info', `AI thấy ${feat.nPlasma} vùng huyết tương (có thể nhiều ống) – chỉ lấy vùng chắc nhất`);
+    if (feat.hasBloodcell === false) add('nocell', 'info', 'Không thấy lớp hồng cầu – kiểm tra ảnh có chụp đủ ống không');
+    // 6. độ ước tính kém chắc chắn
+    if (p.gradeProb < GRADE_P_LOW) add('lowp', 'info', `Độ ước tính chỉ chắc ${Math.round(p.gradeProb * 100)}%`);
+    return out;
   }
   return { analyze, loadModel, predict, colorName, get model() { return model; } };
 })();

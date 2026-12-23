@@ -1889,9 +1889,10 @@ function agreeOf(img) {
   const v = votesOf(img), num = v.filter(([, g]) => g !== 5).map(([, g]) => g);
   const fin = img.final_grade ?? null, doc = doctorRef(v), maj = majorityGrade(v.map(([user_id, grade]) => ({ user_id, grade })));
   const kind = fin !== null ? 'final' : doc !== null ? 'doctor' : maj !== null ? 'majority' : !v.length ? 'none' : !num.length ? 'only5' : 'tie';
-  const counts = [0, 0, 0, 0, 0]; num.forEach(g => counts[g]++);
+  const numDoc = v.filter(([u, g]) => g !== 5 && isDoctor(u)).map(([, g]) => g), byDoc = numDoc.length > 0;
+  const counts = [0, 0, 0, 0, 0]; (byDoc ? numDoc : num).forEach(g => counts[g]++);
   const n = Math.max(...counts), top = num.length ? counts.map((c, i) => c === n ? i : -1).filter(i => i >= 0) : [];
-  return { g: fin ?? maj, kind, v, num, counts, top };
+  return { g: fin ?? maj, kind, v, num, counts, top, byDoc };
 }
 const agreeKey = a => a.g !== null ? String(a.g) : a.kind === 'none' ? 'none' : 'fix';
 function agreeBasis(im, a) {
@@ -1901,7 +1902,7 @@ function agreeBasis(im, a) {
     const k = a.counts[a.g], t = a.num.length;
     return t === 1 ? 'Chỉ có 1 phiếu' : k === t ? `Cả ${t} phiếu cùng độ` : `Đa số ${k}/${t} phiếu`;
   }
-  if (a.kind === 'tie') return `Hoà giữa độ ${a.top.join(' và ')} (mỗi độ ${a.counts[a.top[0]]} phiếu)`;
+  if (a.kind === 'tie') return `${a.byDoc ? 'Bác sĩ hoà' : 'Hoà'} giữa độ ${a.top.join(' và ')} (mỗi độ ${a.counts[a.top[0]]} phiếu)`;
   if (a.kind === 'only5') return 'Chỉ có phiếu "Cân nhắc"';
   return 'Chưa ai phân loại';
 }
@@ -2244,9 +2245,10 @@ async function exportLabeled(batchId) {
       if (!rs.length) { other.none++; continue; }
       const g = rs.map(r => r.grade).filter(x => x !== 5);
       if (!g.length) { other.only5++; continue; }
-      const counts = [0, 0, 0, 0, 0]; g.forEach(x => counts[x]++);
+      const gd = rs.filter(r => isDoctor(r.user_id) && r.grade !== 5).map(r => r.grade), byDoc = gd.length > 0;
+      const counts = [0, 0, 0, 0, 0]; (byDoc ? gd : g).forEach(x => counts[x]++);
       const n = Math.max(...counts), top = counts.map((c, i) => c === n ? i : -1).filter(i => i >= 0);
-      ties.push({ im, text: `Hoà giữa độ ${top.join(' và ')} (mỗi độ ${n} phiếu)` });
+      ties.push({ im, text: `${byDoc ? 'Bác sĩ hoà' : 'Hoà'} giữa độ ${top.join(' và ')} (mỗi độ ${n} phiếu)` });
     }
     if (ties.length) {
       setP(3, `Có ${ties.length} ảnh hoà phiếu – chờ bạn xác nhận…`);
@@ -2443,6 +2445,7 @@ const fmtN = (v, d = 1) => Number.isFinite(v) ? v.toFixed(d) : '–';
 function majorityGrade(rs) {
   const doc = doctorRef(rs.map(r => [r.user_id, r.grade]));
   if (doc !== null) return doc;   // có bác sĩ thì lấy kết quả bác sĩ làm đối chiếu
+  if (rs.some(r => isDoctor(r.user_id) && r.grade !== null && r.grade !== 5)) return null;   // các bác sĩ hoà phiếu: chờ chốt, không để sinh viên quyết thay
   const g = rs.map(r => r.grade).filter(x => x !== 5);
   if (!g.length) return null;
   const m = modeOf(g); return m.length === 1 ? m[0] : null;   // hoà thì không tính
@@ -2508,13 +2511,18 @@ async function refreshColor() {
     if (run === colRun) { prog(); renderColor(); }
   } catch (e) { toast(e.message); }
 }
+// ca đặc biệt của mô hình màu
+const flagsOf = p => p?.flags || [];
+const flagTitle = p => flagsOf(p).map(f => (f.level === 'warn' ? '⚠ ' : 'ℹ ') + f.text).join('\n');
+const verdictWord = p => p.review ? 'Cần xem lại' : p.loai ? 'Loại' : 'Nhận';
+const flagList = p => flagsOf(p).length ? `<ul class="qflags">${flagsOf(p).map(f => `<li class="${f.level}">${f.level === 'warn' ? '⚠' : 'ℹ'} ${esc(f.text)}</li>`).join('')}</ul>` : '';
 function colStats(rows) {
   const ok = rows.filter(r => r.pred);
   const withH = ok.filter(r => r.human !== null);
   const loaiOk = withH.filter(r => r.pred.loai === (r.human >= 3)).length;
   const exact = withH.filter(r => r.pred.grade === r.human).length;
   const near = withH.filter(r => Math.abs(r.pred.grade - r.human) <= 1).length;
-  return { ok, withH, loaiOk, exact, near, nLoai: ok.filter(r => r.pred.loai).length };
+  return { ok, withH, loaiOk, exact, near, nLoai: ok.filter(r => r.pred.loai).length, nReview: ok.filter(r => r.pred.review).length };
 }
 function renderColor() {
   if (!colData) return;
@@ -2525,6 +2533,7 @@ function renderColor() {
     tile('Ảnh đã phân tích', `${st.ok.length}<small>/${d.length}</small>`, err ? `${err} ảnh không phân tích được` : '') +
     tile('Mô hình xếp Nhận (0–2)', st.ok.length - st.nLoai) +
     tile('Mô hình xếp Loại (3–4)', st.nLoai) +
+    tile('Ca đặc biệt – cần xem lại', st.nReview, st.ok.length ? pct(st.nReview, st.ok.length) + ' số ảnh đã phân tích' : '') +
     tile('Khớp Nhận/Loại với người', st.withH.length ? pct(st.loaiOk, st.withH.length) : '–', `${st.loaiOk}/${st.withH.length} ảnh có độ đa số`) +
     tile('Độ ước tính trùng đa số', st.withH.length ? pct(st.exact, st.withH.length) : '–', st.withH.length ? `lệch ≤ 1 độ: ${pct(st.near, st.withH.length)}` : 'chưa có ảnh được phân loại');
   // chọn chỉ số cho biểu đồ
@@ -2532,12 +2541,13 @@ function renderColor() {
   $('#colFeat').querySelectorAll('.chip').forEach(c => c.onclick = () => { colFeat = c.dataset.k; renderColor(); });
   renderColorChart(st.ok);
   // bảng
-  const chips = [['all', 'Tất cả', d.length], ['loai', 'Mô hình xếp Loại', st.nLoai], ['diff', 'Khác người phân loại', st.withH.filter(r => r.pred.loai !== (r.human >= 3) || r.pred.grade !== r.human).length], ['err', 'Không phân tích được', err]];
+  const chips = [['all', 'Tất cả', d.length], ['loai', 'Mô hình xếp Loại', st.nLoai], ['review', 'Ca đặc biệt', st.nReview], ['diff', 'Khác người phân loại', st.withH.filter(r => r.pred.loai !== (r.human >= 3) || r.pred.grade !== r.human).length], ['err', 'Không phân tích được', err]];
   if (!chips.some(c => c[0] === colFilter && c[2])) colFilter = 'all';
   $('#colFilters').innerHTML = chips.filter(c => c[0] === 'all' || c[2]).map(([k, l, c]) => `<button class="chip ${colFilter === k ? 'active' : ''}" data-f="${k}">${l}<span class="c">${c}</span></button>`).join('');
   $('#colFilters').querySelectorAll('.chip').forEach(c => c.onclick = () => { colFilter = c.dataset.f; renderColor(); });
   let rows = d;
   if (colFilter === 'loai') rows = d.filter(r => r.pred?.loai);
+  if (colFilter === 'review') rows = d.filter(r => r.pred?.review);
   if (colFilter === 'diff') rows = d.filter(r => r.pred && r.human !== null && (r.pred.loai !== (r.human >= 3) || r.pred.grade !== r.human));
   if (colFilter === 'err') rows = d.filter(r => r.feat?.error);
   rows = [...rows].sort((a, b) => (b.pred?.pLoai ?? -1) - (a.pred?.pLoai ?? -1));
@@ -2554,7 +2564,7 @@ function renderColor() {
       <td><span class="swatch" style="background:rgb(${Math.round(f.R)},${Math.round(f.G)},${Math.round(f.B)})"></span>${esc(f.color)}</td>
       <td class="num">${fmtN(f.L, 0)}</td><td class="num">${fmtN(f.a, 0)}</td><td class="num">${fmtN(f.b, 0)}</td><td class="num">${fmtN(f.C)}</td><td class="num">${fmtN(f.S, 0)}</td><td class="num">${fmtN(f.g_chrom, 3)}</td>
       <td class="num">${p ? fmtN(p.pLoai * 100, 0) + '%' : '–'}</td>
-      <td>${p ? `<span class="verdict ${p.loai ? 'loai' : 'nhan'}">${p.loai ? 'Loại' : 'Nhận'}</span> <span class="gpill" data-g="${p.grade}" title="Độ ước tính (xác suất ${Math.round(p.gradeProb * 100)}%)">${p.grade}</span>` : '–'}</td>
+      <td>${p ? `<span class="verdict ${p.loai ? 'loai' : 'nhan'}">${p.loai ? 'Loại' : 'Nhận'}</span>${flagsOf(p).length ? ` <span class="flagmark ${p.review ? 'warn' : 'info'}" title="${esc(flagTitle(p))}">${p.review ? '⚠' : 'ℹ'}</span>` : ''} <span class="gpill" data-g="${p.grade}" title="Độ ước tính (xác suất ${Math.round(p.gradeProb * 100)}%)">${p.grade}</span>` : '–'}</td>
       <td class="num">${hum} ${agree}</td>
       <td class="num"><span class="link" data-open="${r.im.batch_id}:${r.im.id}">Mở →</span></td></tr>`;
   }).join('') + (rows.length > 500 ? `<tr><td colspan="12" class="muted empty-row">Hiện 500/${rows.length} ảnh – xuất CSV để xem hết</td></tr>` : '')
@@ -2636,7 +2646,8 @@ function paramRows(feat, pred, regions) {
   const st = regionStats(regions);
   const groups = [
     ['Kết quả mô hình', [
-      ['Kết luận', pred.loai ? '<b class="tl">Loại</b> (độ 3–4)' : '<b class="tn">Nhận</b> (độ 0–2)'],
+      ['Kết luận', (pred.review ? '<b class="tr">Cần xem lại</b> · nghiêng về ' : '') + (pred.loai ? '<b class="tl">Loại</b> (độ 3–4)' : '<b class="tn">Nhận</b> (độ 0–2)')],
+      ...flagsOf(pred).map(f => [f.level === 'warn' ? '⚠ Cảnh báo' : 'ℹ Ghi chú', `<span class="${f.level === 'warn' ? 'tr' : 'muted'}">${esc(f.text)}</span>`]),
       ['Xác suất Loại', `${(pred.pLoai * 100).toFixed(1)}% <span class="muted">(ngưỡng ${Math.round(m.reject.threshold * 100)}%)</span>`],
       ['Độ ước tính', `${pred.grade} – ${GRADES.find(g => g.g === pred.grade)?.label || ''} <span class="muted">(${Math.round(pred.gradeProb * 100)}%)</span>`],
     ]],
@@ -2659,9 +2670,10 @@ function paramRows(feat, pred, regions) {
 function paramText(name, feat, pred, regions) {
   const L = feat.L * 100 / 255, a = feat.a - 128, b = feat.b - 128;
   const st = regionStats(regions).map(x => `${x.c.label}: ${x.r ? Math.round((x.conf || 0) * 100) + '% tin cậy, ' + Math.round(x.frac * 100) + '% chiều cao' : 'không thấy'}`);
-  return [`Ảnh: ${name}`, `Kết luận: ${pred.loai ? 'Loại (độ 3–4)' : 'Nhận (độ 0–2)'} · P(Loại) ${(pred.pLoai * 100).toFixed(1)}% · độ ước tính ${pred.grade}`,
+  return [`Ảnh: ${name}`, `Kết luận: ${pred.review ? 'CẦN XEM LẠI, nghiêng về ' : ''}${pred.loai ? 'Loại (độ 3–4)' : 'Nhận (độ 0–2)'} · P(Loại) ${(pred.pLoai * 100).toFixed(1)}% · độ ước tính ${pred.grade}`,
     `Màu: ${feat.color} · L* ${L.toFixed(1)} · a* ${a.toFixed(1)} · b* ${b.toFixed(1)} · C ${feat.C.toFixed(1)} · RGB ${Math.round(feat.R)},${Math.round(feat.G)},${Math.round(feat.B)} · S ${Math.round(feat.S)} · g_chrom ${feat.g_chrom.toFixed(3)}`,
-    `Khoanh vùng: ${st.join(' · ')}`, `Tỉ lệ plasma: ${feat.ratio != null ? (feat.ratio * 100).toFixed(1) + '%' : '–'} · số điểm ảnh: ${feat.n}`].join('\n');
+    `Khoanh vùng: ${st.join(' · ')}`, `Tỉ lệ plasma: ${feat.ratio != null ? (feat.ratio * 100).toFixed(1) + '%' : '–'} · số điểm ảnh: ${feat.n}`,
+    ...flagsOf(pred).map(f => (f.level === 'warn' ? 'Cảnh báo: ' : 'Ghi chú: ') + f.text)].join('\n');
 }
 const cardTexts = new Map();
 function resultCardHtml({ name, sub = '', url, regions, feat, pred, error, step, extra = '', detail = false, key = '' }) {
@@ -2675,7 +2687,10 @@ function resultCardHtml({ name, sub = '', url, regions, feat, pred, error, step,
   if (key) cardTexts.set(key, paramText(name, feat, pred, regions));
   const tools = key ? `<div class="qtools"><button class="link" data-detail="${esc(key)}">${detail ? 'Thu gọn ▴' : 'Xem khoanh vùng & thông số ▾'}</button>${detail ? `<button class="link" data-copy="${esc(key)}">📋 Sao chép thông số</button>` : ''}</div>` : '';
   return `<div class="qcard ${detail ? 'detail' : ''}"><div class="qleft">${head}${detail ? legend : ''}</div><div class="qbody">${nm}
-    <div class="qverdict ${pred.loai ? 'loai' : 'nhan'}">${pred.loai ? 'LOẠI' : 'NHẬN'}<small>${pred.loai ? 'đục rõ / nặng (độ 3–4)' : 'trong / đục nhẹ–vừa (độ 0–2)'}</small></div>
+    ${pred.review
+      ? `<div class="qverdict review">CẦN XEM LẠI<small>mô hình nghiêng về ${pred.loai ? 'Loại (độ 3–4)' : 'Nhận (độ 0–2)'} nhưng kết quả chưa đáng tin</small></div>`
+      : `<div class="qverdict ${pred.loai ? 'loai' : 'nhan'}">${pred.loai ? 'LOẠI' : 'NHẬN'}<small>${pred.loai ? 'đục rõ / nặng (độ 3–4)' : 'trong / đục nhẹ–vừa (độ 0–2)'}</small></div>`}
+    ${flagList(pred)}
     <div class="qline">Xác suất Loại <b>${Math.round(pred.pLoai * 100)}%</b> <span class="muted">(ngưỡng ${Math.round(m.reject.threshold * 100)}%)</span></div>
     <div class="qline">Độ ước tính <span class="gpill" data-g="${pred.grade}">${pred.grade}</span> <span class="muted">${GRADES.find(g => g.g === pred.grade)?.label || ''}</span></div>
     <div class="qprobs">${bars}</div>
@@ -2703,11 +2718,11 @@ function colResultCard(r, label) {
 $('#colExport').onclick = () => {
   if (!colData) return;
   const e = v => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const head = ['Lo', 'Ten_Anh', 'Mau_Plasma', 'L', 'a', 'b', 'C', 'h', 'R', 'G', 'B', 'S', 'r_chrom', 'g_chrom', 'Ti_le_plasma', 'So_pixel', 'P_Loai', 'Mo_hinh', 'Do_uoc_tinh', 'Do_da_so_nguoi', 'So_nguoi_phan_loai', 'Loi'];
+  const head = ['Lo', 'Ten_Anh', 'Mau_Plasma', 'L', 'a', 'b', 'C', 'h', 'R', 'G', 'B', 'S', 'r_chrom', 'g_chrom', 'Ti_le_plasma', 'So_pixel', 'P_Loai', 'Mo_hinh', 'Do_uoc_tinh', 'Do_da_so_nguoi', 'So_nguoi_phan_loai', 'Can_xem_lai', 'Canh_bao', 'Loi'];
   const lines = [head.join(',')].concat(colData.map(r => {
     const f = r.feat || {}, p = r.pred;
     return [r.batch, r.im.rel_path, f.color, fmtN(f.L, 0), fmtN(f.a, 0), fmtN(f.b, 0), fmtN(f.C, 2), fmtN(f.h, 1), fmtN(f.R, 0), fmtN(f.G, 0), fmtN(f.B, 0), fmtN(f.S, 0), fmtN(f.r_chrom, 4), fmtN(f.g_chrom, 4), fmtN(f.ratio, 3), f.n,
-      p ? p.pLoai.toFixed(3) : '', p ? (p.loai ? 'Loại' : 'Nhận') : '', p ? p.grade : '', r.human ?? '', r.rs.length, f.error || ''].map(v => e(v === '–' ? '' : v)).join(',');
+      p ? p.pLoai.toFixed(3) : '', p ? (p.loai ? 'Loại' : 'Nhận') : '', p ? p.grade : '', r.human ?? '', r.rs.length, p ? (p.review ? 'Có' : '') : '', flagsOf(p).map(x => x.text).join('; '), f.error || ''].map(v => e(v === '–' ? '' : v)).join(',');
   }));
   downloadBlob(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }), `phan-tich-mau-${new Date().toISOString().slice(0, 10)}.csv`);
 };
@@ -2719,7 +2734,8 @@ function quickRender() {
   $('#quickHead').classList.toggle('hidden', !quickItems.length);
   const done = quickItems.filter(q => q.res || q.error);
   const nL = done.filter(q => q.res?.pred?.loai).length;
-  $('#quickCount').textContent = `${done.length}/${quickItems.length} ảnh · Nhận ${done.length - nL - done.filter(q => q.error).length} · Loại ${nL}`;
+  const nR = done.filter(q => q.res?.pred?.review).length;
+  $('#quickCount').textContent = `${done.length}/${quickItems.length} ảnh · Nhận ${done.length - nL - done.filter(q => q.error).length} · Loại ${nL}${nR ? ` · trong đó ${nR} ảnh cần xem lại` : ''}`;
   quickItems.forEach((q, i) => { q.key ||= 'q' + (++quickSeq); });
   $('#quickList').innerHTML = quickItems.map(q => resultCardHtml({ name: q.name, url: q.url, regions: q.regions, feat: q.res?.feat, pred: q.res?.pred, error: q.error, step: q.step || 'Đang chờ…', key: q.key, detail: detailOpen.has(q.key) })).join('');
 }
